@@ -64,7 +64,10 @@ struct Simulator {
 
     static func formattedList(_ sims: [Simulator]) -> String {
         guard !sims.isEmpty else { return "  (none)" }
-        return sims.map { "  \($0.name) (\($0.udid)) [\($0.runtime)] (\($0.state))" }.joined(separator: "\n")
+        return sims.map { sim in
+            let suffix = sim.state == "Booted" ? runningPort(for: sim.udid).map { " -> http://localhost:\($0)" } ?? "" : ""
+            return "  \(sim.name) (\(sim.udid)) [\(sim.runtime)] (\(sim.state))\(suffix)"
+        }.joined(separator: "\n")
     }
 
     static func resolve(_ udidArg: String?) throws -> Simulator {

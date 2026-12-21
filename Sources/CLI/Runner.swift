@@ -3,6 +3,7 @@ import Foundation
 
 enum Runner {
     private static var activeProcess: Process?
+    private static var activePort: Int?
 
     static func httpRequest(method: String, port: Int, path: String, body: Data? = nil, timeout: TimeInterval = 5) -> (Int, String)? {
         guard let url = URL(string: "http://127.0.0.1:\(port)\(path)") else { return nil }
@@ -22,22 +23,36 @@ enum Runner {
         return out
     }
 
-    static func serve(udid: String, port: Int, xctestrun: URL, outDir: URL, routesPath: String?) throws -> Never {
+    static func serve(sim: Simulator, port: Int, xctestrun: URL, outDir: URL, routesPath: String?, verbose: Bool) throws -> Never {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/xcodebuild")
         process.arguments = [
             "test-without-building",
             "-xctestrun", xctestrun.path,
-            "-destination", "id=\(udid)",
+            "-destination", "id=\(sim.udid)",
             "-resultBundlePath", outDir.appendingPathComponent("test.xcresult").path,
         ]
+
+        let logPipe: Pipe? = verbose ? nil : Pipe()
+        if let logPipe {
+            process.standardOutput = logPipe
+            process.standardError = logPipe
+        }
         activeProcess = process
+        activePort = port
 
         for sig in [SIGINT, SIGTERM] {
             signal(sig) { _ in
+                if let p = Runner.activePort {
+                    _ = Runner.httpRequest(method: "POST", port: p, path: "/quit", timeout: 2)
+                }
                 Runner.activeProcess?.terminate()
             }
         }
+
+        print("Starting sim-use on \(sim.name) (\(sim.udid))...")
+        fflush(stdout)
+        try process.run()
 
         // Push routes once the server answers; if --routes is given, watch and live-reload on save.
         DispatchQueue.global(qos: .utility).async {
@@ -45,7 +60,7 @@ enum Runner {
                 if let (code, _) = httpRequest(method: "GET", port: port, path: "/status", timeout: 1), code == 200 {
                     break
                 }
-                Thread.sleep(forTimeInterval: 1)
+                Thread.sleep(forTimeInterval: 0.5)
             }
             guard process.isRunning else { return }
 
@@ -62,8 +77,12 @@ enum Runner {
                     source = EmbeddedRunner.routesSource
                 }
                 if source != loaded {
-                    if let (_, body) = httpRequest(method: "POST", port: port, path: "/routes", body: Data(source.utf8)) {
-                        print("routes -> \(body)")
+                    if let (code, body) = httpRequest(method: "POST", port: port, path: "/routes", body: Data(source.utf8)) {
+                        if loaded.isEmpty && code == 200 {
+                            print("sim-use ready on \(sim.name) (\(sim.udid)) -> http://localhost:\(port)/status")
+                        } else {
+                            print("routes -> \(body)")
+                        }
                         fflush(stdout)
                         loaded = source
                     }
@@ -73,10 +92,11 @@ enum Runner {
             }
         }
 
-        print("WDALite on \(udid) -> try: curl localhost:\(port)/status")
-        fflush(stdout)
-        try process.run()
+        let capturedLog = logPipe?.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
+        if process.terminationStatus != 0, let capturedLog, !capturedLog.isEmpty {
+            fputs(String(decoding: capturedLog, as: UTF8.self), stderr)
+        }
         exit(process.terminationStatus)
     }
 }
