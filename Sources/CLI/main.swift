@@ -3,11 +3,42 @@ import Foundation
 
 do {
     var args = Array(CommandLine.arguments.dropFirst())
+    if args.contains("-h") || args.contains("--help") || args.first == "help" {
+        print("""
+        sim-use — HTTP API server for driving iOS Simulators (real devices not supported)
+
+        USAGE:
+          sim-use [udid|booted] [port]   Start server (default: only booted simulator, port 8100)
+          sim-use list                   List available simulators
+          sim-use clean [udid|booted]    Stop server, uninstall runner, remove temp build
+          sim-use --help                 Show this help
+          sim-use --version              Show version
+
+        OPTIONS:
+          --routes <path>                Override embedded routes.js and live-reload on save
+
+        API (once running on localhost:<port>):
+          GET  /status, /ui, /screenshot, /clipboard, /orientation, /appearance, /hinge
+          POST /launch, /app, /terminate, /open, /wait, /tap, /swipe, /scroll, /type,
+               /alert, /screenshot, /clipboard, /orientation, /appearance, /hinge, /home, /quit
+        """)
+        exit(0)
+    }
+
+    if args.contains("-v") || args.contains("--version") {
+        print("sim-use 0.1.0")
+        exit(0)
+    }
+
     var routesPath: String?
     if let idx = args.firstIndex(of: "--routes") {
         guard idx + 1 < args.count else { throw CLIError("Missing path after --routes") }
         routesPath = args[idx + 1]
         args.removeSubrange(idx...(idx + 1))
+    }
+
+    if let unknown = args.first(where: { $0.hasPrefix("-") }) {
+        throw CLIError("Unknown option: \(unknown)\nRun 'sim-use --help' for usage.")
     }
 
     if args.first == "list" {
