@@ -22,12 +22,11 @@ swift build -c release
 ## Usage
 
 ```sh
-sim-use                                      # the booted simulator on port 8100
-sim-use list                                 # list available simulators
-sim-use <sim-udid>                           # boot (if needed) and attach
-sim-use <sim-udid> 8101                      # another simulator on another port
-sim-use --routes Sources/Runner/routes.js    # live-reload routes.js on save during dev
-sim-use clean [sim-udid]                     # stop the server and uninstall the runner
+sim-use                  # the booted simulator on port 8100
+sim-use list             # list available simulators
+sim-use <sim-udid>       # boot (if needed) and attach
+sim-use <sim-udid> 8101  # another simulator on another port
+sim-use clean [sim-udid] # stop the server and uninstall the runner
 ```
 
 ```sh
@@ -49,7 +48,7 @@ Elements are located by one of `{id}`, `{label}`, `{contains}` (case-insensitive
 - **System alerts:** `GET /ui` automatically surfaces active SpringBoard alerts (permission prompts, etc.) under `alert`, and `POST /alert` taps a button by `{label}` or `{index}`.
 - **iPhone Duo:** `GET /status` includes `device.hinge`, `GET /hinge` reads `{angle, degrees, state}`, and `POST /hinge` accepts `{state: "fold"|"unfold"}`, `{degrees}`, or `{angle}`.
 
-## Project Layout
+## Development
 
 ```text
 Package.swift
@@ -64,5 +63,7 @@ Sources/
     ├── WDALite.m                  # embedded XCUITest HTTP server + JSC/NSInvocation bridge
     └── routes.js                  # JavaScript route handlers
 ```
+
+While developing new endpoints, pass `--routes Sources/Runner/routes.js` to live-reload route changes on save without rebuilding.
 
 **Several agents** can share a simulator: if it already has a server, `sim-use` prints that server's port and exits instead of reinstalling.
