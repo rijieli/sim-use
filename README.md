@@ -7,8 +7,11 @@ A standalone macOS binary that gives agents an HTTP API for operating iOS Simula
 ## Agent quick start
 
 ```text
-Use https://github.com/rijieli/sim-use to control the iOS Simulator.
-Install it if needed, start or reuse the server, and verify your work via the API.
+If sim-use is missing, run:
+curl -fsSL https://raw.githubusercontent.com/rijieli/sim-use/main/install.sh | bash
+
+Run `sim-use list`, then `sim-use <udid>` to start or reuse the server.
+Use its HTTP API to control the iOS Simulator and verify your work.
 ```
 
 ## Install
