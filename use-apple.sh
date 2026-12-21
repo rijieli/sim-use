@@ -1,124 +1,60 @@
 #!/bin/bash
-# use-apple — a single file that lets agents drive Apple devices. It builds the embedded XCUITest server (Objective-C
-# below) into a runner without an Xcode project and runs it on a simulator or the USB-connected device.
-# Needs only Xcode: devices are listed and forwarded through macOS's own usbmuxd.
+# use-apple — a single file that lets agents drive iOS simulators. It builds the embedded XCUITest server (Objective-C
+# below) into a runner without an Xcode project and runs it on a simulator. Real devices are not supported.
+# Needs only Xcode.
 #
-#   ./use-apple.sh [udid] [port]   udid defaults to the only USB device, port to 8100
-#   ./use-apple.sh clean [udid]    stop the device's server, uninstall the runner and delete its build
+#   ./use-apple.sh [udid|booted] [port]  udid defaults to the only booted simulator, port to 8100
+#   ./use-apple.sh list                  list available simulators
+#   ./use-apple.sh clean [udid|booted]   stop the simulator's server, uninstall the runner and delete its build
 #
-# One server per device: when the device already has one, the script prints its port and exits instead of reinstalling.
-# Run several devices at once on different ports; a port already in use is refused.
+# One server per simulator: when it already has one, the script prints its port and exits instead of reinstalling.
+# Run several simulators at once on different ports; a port already in use is refused.
 #
 # The runner is only a fixed core; every route is JavaScript in the ROUTES block below, which is pushed to the running
 # server on start and again whenever this file is saved with that block changed. Routes change without a rebuild.
-#
-# Device signing is discovered from the installed provisioning profiles (wildcard or matching WDA_BUNDLE_ID) that list
-# the device and whose certificate is in the keychain. Override with WDA_SIGN_IDENTITY and WDA_PROFILE.
 set -euo pipefail
 
-PY=$(cat <<'EOF'
-import datetime, glob, hashlib, os, plistlib, socket, struct, subprocess, sys, threading
+list_simulators() {
+  xcrun simctl list devices available | grep -E '\([0-9A-F-]{36}\)' || echo "  (none)"
+}
 
-def mux(msg):
-    s = socket.socket(socket.AF_UNIX)
-    s.connect('/var/run/usbmuxd')
-    body = plistlib.dumps(dict(msg, ClientVersionString='wdalite', ProgName='wdalite'))
-    s.sendall(struct.pack('<4I', 16 + len(body), 1, 8, 1) + body)
-    data = b''
-    while len(data) < 16 or len(data) < struct.unpack('<I', data[:4])[0]:
-        chunk = s.recv(65536)
-        assert chunk, 'usbmuxd closed the connection'
-        data += chunk
-    return s, plistlib.loads(data[16:])
-
-def devices():
-    s, r = mux({'MessageType': 'ListDevices'})
-    s.close()
-    return [d['Properties'] for d in r['DeviceList'] if d['Properties'].get('ConnectionType') == 'USB']
-
-def udid(p):
-    n = p['SerialNumber']
-    return n[:8] + '-' + n[8:] if len(n) == 24 and '-' not in n else n
-
-cmd = sys.argv[1]
-if cmd == 'list':
-    print('\n'.join(sorted({udid(p) for p in devices()})))
-elif cmd == 'sign':
-    target, bundle = sys.argv[2], sys.argv[3]
-    ids = subprocess.run(['security', 'find-identity', '-v', '-p', 'codesigning'], capture_output=True, text=True).stdout
-    for f in glob.glob(os.path.expanduser('~/Library/Developer/Xcode/UserData/Provisioning Profiles/*.mobileprovision')) + \
-             glob.glob(os.path.expanduser('~/Library/MobileDevice/Provisioning Profiles/*.mobileprovision')):
-        p = plistlib.loads(subprocess.run(['security', 'cms', '-D', '-i', f], capture_output=True).stdout)
-        if target not in p.get('ProvisionedDevices', []) or p['ExpirationDate'] < datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) or \
-           p['Entitlements']['application-identifier'].split('.', 1)[1] not in ('*', bundle):
-            continue
-        for c in p['DeveloperCertificates']:
-            h = hashlib.sha1(c).hexdigest().upper()
-            if h in ids:
-                print(h)
-                print(f)
-                sys.exit()
-    sys.exit('No valid provisioning profile covers %s with a keychain certificate' % target)
-elif cmd == 'forward':
-    target, port = sys.argv[2], int(sys.argv[3])
-    device = next(p['DeviceID'] for p in devices() if udid(p) == target)
-    server = socket.create_server(('127.0.0.1', port))
-
-    def pipe(a, b):
-        try:
-            while data := a.recv(65536):
-                b.sendall(data)
-        except OSError:
-            pass
-        for x in (a, b):
-            try:
-                x.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-
-    def handle(c):
-        s, r = mux({'MessageType': 'Connect', 'DeviceID': device, 'PortNumber': socket.htons(port)})
-        if r.get('Number'):
-            return c.close(), s.close()
-        threading.Thread(target=pipe, args=(c, s), daemon=True).start()
-        pipe(s, c)
-
-    while True:
-        threading.Thread(target=handle, args=(server.accept()[0],), daemon=True).start()
-EOF
-)
+if [[ ${1:-} == list ]]; then
+  list_simulators
+  exit 0
+fi
 
 CLEAN=
 [[ ${1:-} == clean ]] && { CLEAN=1; shift; }
-if [[ -z ${1:-} ]]; then
-  DEVICES=($(python3 -I -c "$PY" list))
-  (( ${#DEVICES[@]} == 1 )) || {
-    echo "usage: use-apple.sh [udid] [port] | use-apple.sh clean [udid]; USB devices: ${DEVICES[*]:-none}" >&2; exit 1; }
+if [[ -z ${1:-} || ${1:-} == booted ]]; then
+  BOOTED=($(xcrun simctl list devices booted | sed -n 's/.*(\([0-9A-F-]\{36\}\)) (Booted).*/\1/p'))
+  if (( ${#BOOTED[@]} != 1 )); then
+    echo "usage: use-apple.sh [udid|booted] [port] | use-apple.sh list | use-apple.sh clean [udid|booted]" >&2
+    echo "Expected 1 booted simulator (found ${#BOOTED[@]}). Available simulators:" >&2
+    list_simulators >&2
+    exit 1
+  fi
+  UDID=${BOOTED[0]}
+else
+  UDID=$1
+  if ! xcrun simctl list devices | grep -q "($UDID)"; then
+    echo "Simulator $UDID not found (real devices are not supported). Available simulators:" >&2
+    list_simulators >&2
+    exit 1
+  fi
 fi
-UDID=${1:-${DEVICES[0]:-}}
 PORT=${2:-8100}
 BUNDLE_ID=${WDA_BUNDLE_ID:-com.example.useapple}
 SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 OUT=${TMPDIR:-/tmp}/wdalite-$UDID
 
-# One server per device: when this device already has one, from any session, point at it instead of reinstalling.
-# A device's server is found by its USB forwarder, a simulator's by the runner process inside that simulator.
-RUNNING=$( {
-  ps -ax -o command | sed -n "s/.* forward $UDID \([0-9]*\)$/\1/p"
-  for pid in $(pgrep -f "Devices/$UDID/.*WDALite-Runner.app/XCTRunner"); do
-    lsof -nP -a -p "$pid" -iTCP -sTCP:LISTEN -Fn | sed -n 's/^n.*:\([0-9]*\)$/\1/p'
-  done
-} | head -1 ) || true
+# One server per simulator: when this simulator already has one, from any session, point at it instead of reinstalling.
+RUNNING=$(for pid in $(pgrep -f "Devices/$UDID/.*WDALite-Runner.app/XCTRunner"); do
+  lsof -nP -a -p "$pid" -iTCP -sTCP:LISTEN -Fn | sed -n 's/^n.*:\([0-9]*\)$/\1/p'
+done | head -1) || true
 if [[ -n $CLEAN ]]; then
-  # Quit first so the runner releases its keep-awake assertion itself; the session that started it then exits.
-  # Uninstalling kills a runner that did not quit, and powerd drops a dead process's assertions.
   [[ -n $RUNNING ]] && curl -s -m 5 -X POST "localhost:$RUNNING/quit" >/dev/null || true
   for _ in {1..30}; do pgrep -f "xcodebuild test-without-building -xctestrun $OUT/" >/dev/null || break; sleep 1; done
-  if xcrun simctl list devices | grep -q "$UDID"; then
-    xcrun simctl uninstall "$UDID" "$BUNDLE_ID"
-  else
-    xcrun devicectl device uninstall app --device "$UDID" "$BUNDLE_ID" >/dev/null
-  fi
+  xcrun simctl uninstall "$UDID" "$BUNDLE_ID" 2>/dev/null || true
   rm -rf "$OUT"
   echo "WDALite removed from $UDID"
   exit 0
@@ -132,24 +68,19 @@ if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null; then
   exit 1
 fi
 
-if xcrun simctl list devices | grep -q "$UDID"; then
-  SDK=iphonesimulator TARGET=$(uname -m)-apple-ios17.0-simulator
-  xcrun simctl boot "$UDID" 2>/dev/null || true
-else
-  SDK=iphoneos TARGET=arm64-apple-ios17.0
-  if [[ -z ${WDA_SIGN_IDENTITY:-} || -z ${WDA_PROFILE:-} ]]; then
-    SIGNING=$(python3 -I -c "$PY" sign "$UDID" "$BUNDLE_ID")
-    WDA_SIGN_IDENTITY=$(sed -n 1p <<<"$SIGNING") WDA_PROFILE=$(sed -n 2p <<<"$SIGNING")
-  fi
-fi
+# Boot if shut down and wait until the simulator finishes booting.
+xcrun simctl bootstatus "$UDID" -b >/dev/null
+
+SDK=iphonesimulator
+TARGET=$(uname -m)-apple-ios17.0-simulator
 PLAT=$(xcrun --sdk $SDK --show-sdk-platform-path)/Developer
 APP=$OUT/WDALite-Runner.app
 XCT=$APP/PlugIns/WDALite.xctest
 
 rm -rf "$OUT" && mkdir -p "$OUT"
 cat > "$OUT/WDALite.m" <<'OBJC'
-// WDALite — a single-file XCUITest automation server whose routes are JavaScript, loaded at runtime.
-// HTTP/JSON on loopback port $WDA_PORT (default 8100): the host's localhost on a simulator, USB-only via the script's usbmuxd forwarder on a device.
+// WDALite — a single-file XCUITest automation server for iOS Simulator whose routes are JavaScript, loaded at runtime.
+// HTTP/JSON directly on port $WDA_PORT (default 8100, bound to 0.0.0.0).
 //
 // Native routes:
 //   GET  /status                 -> {ready, routes}
@@ -161,18 +92,15 @@ cat > "$OUT/WDALite.m" <<'OBJC'
 // (an Error's `status`, else 500).
 //
 // JavaScript globals:
-//   send(target, selector, ...args)  sends an Objective-C message. target is an object or a class name; objects and
-//                                    selectors are passed as strings, numbers and BOOLs as numbers, structs as flat arrays
-//                                    of doubles (CGPoint, CGVector, CGRect…), pointers only as null. Foundation results
-//                                    arrive as JS values; other objects as opaque handles to send to again.
-//   jpeg(image, quality) -> base64   crop(image, [x, y, w, h]) -> image in points   log(...)
-//
-// Opening the WDALite-Runner app on the device shows a "Stop Automation" button that does the same as /quit.
+//   send(target, selector, ...args)    sends an Objective-C message. target is an object or a class name; objects and
+//                                      selectors are passed as strings, numbers and BOOLs as numbers, structs as flat arrays
+//                                      of doubles (CGPoint, CGVector, CGRect…), pointers only as null. Foundation results
+//                                      arrive as JS values; other objects as opaque handles to send to again.
+//   jpeg(image, quality, scale?) -> base64   crop(image, [x, y, w, h]) -> image in points   tapAsync(x, y, hold)   log(...)
 
 #import <JavaScriptCore/JavaScriptCore.h>
 #import <UIKit/UIKit.h>
 #import <XCTest/XCTest.h>
-#import <IOKit/IOKitLib.h>
 #import <objc/message.h>
 #import <netinet/in.h>
 #import <sys/socket.h>
@@ -307,7 +235,15 @@ static JSContext *NewContext(void)
       return nil;
     }
   };
-  ctx[@"jpeg"] = ^NSString *(UIImage *image, double quality) {
+  ctx[@"jpeg"] = ^NSString *(UIImage *image, double quality, JSValue *scaleVal) {
+    if (scaleVal.isNumber && scaleVal.toDouble > 0) {
+      UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+      fmt.scale = scaleVal.toDouble;
+      fmt.opaque = YES;
+      image = [[[UIGraphicsImageRenderer alloc] initWithSize:image.size format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *c) {
+        [image drawInRect:(CGRect){CGPointZero, image.size}];
+      }];
+    }
     return [UIImageJPEGRepresentation(image, quality) base64EncodedStringWithOptions:0];
   };
   ctx[@"crop"] = ^UIImage *(UIImage *image, NSArray<NSNumber *> *r) {
@@ -315,7 +251,7 @@ static JSContext *NewContext(void)
     CGImageRef crop = r.count == 4 ? CGImageCreateWithImageInRect(image.CGImage, CGRectMake(r[0].doubleValue * s,
       r[1].doubleValue * s, r[2].doubleValue * s, r[3].doubleValue * s)) : NULL;
     if (!crop) return Raise(400, @"rect is outside the screen"), nil;
-    UIImage *cropped = [UIImage imageWithCGImage:crop];
+    UIImage *cropped = [UIImage imageWithCGImage:crop scale:s orientation:UIImageOrientationUp];
     CGImageRelease(crop);
     return cropped;
   };
@@ -433,7 +369,7 @@ static void Serve(int fd)
   int s = socket(AF_INET, SOCK_STREAM, 0);
   int one = 1;
   setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-  struct sockaddr_in addr = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+  struct sockaddr_in addr = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_ANY)};
   NSAssert(bind(s, (struct sockaddr *)&addr, sizeof addr) == 0 && listen(s, 16) == 0, @"Cannot listen on %d", port);
   NSLog(@"WDALite listening on port %d", port);
 
@@ -441,46 +377,8 @@ static void Serve(int fd)
     signal(SIGPIPE, SIG_IGN);
     for (int c; (c = accept(s, NULL, NULL)) >= 0; close(c)) Serve(c);
   }];
-  // The test bundle lives in the runner's process, so its scene can host a stop button for whoever opens the app.
-  __block UIWindow *stopWindow;
-  void (^installStop)(UIScene *) = ^(UIScene *scene) {
-    if (stopWindow || ![scene isKindOfClass:UIWindowScene.class]) return;
-    UIButtonConfiguration *config = UIButtonConfiguration.filledButtonConfiguration;
-    config.baseBackgroundColor = UIColor.systemRedColor;
-    config.buttonSize = UIButtonConfigurationSizeLarge;
-    config.title = @"Stop Automation";
-    UIButton *button = [UIButton buttonWithConfiguration:config primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
-      gQuit = YES;
-    }]];
-    button.translatesAutoresizingMaskIntoConstraints = NO;
-    UIViewController *root = [UIViewController new];
-    root.view.backgroundColor = UIColor.systemBackgroundColor;
-    [root.view addSubview:button];
-    [NSLayoutConstraint activateConstraints:@[[button.centerXAnchor constraintEqualToAnchor:root.view.centerXAnchor],
-                                              [button.centerYAnchor constraintEqualToAnchor:root.view.centerYAnchor]]];
-    stopWindow = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
-    stopWindow.rootViewController = root;
-    stopWindow.windowLevel = UIWindowLevelAlert;
-    [stopWindow makeKeyAndVisible];
-  };
-  for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) installStop(scene);
-  [NSNotificationCenter.defaultCenter addObserverForName:UISceneWillEnterForegroundNotification object:nil
-                                                   queue:NSOperationQueue.mainQueue
-                                              usingBlock:^(NSNotification *n) { installStop(n.object); }];
-  [NSNotificationCenter.defaultCenter addObserverForName:UISceneDidActivateNotification object:nil
-                                                   queue:NSOperationQueue.mainQueue
-                                              usingBlock:^(NSNotification *n) { installStop(n.object); }];
-
-  // Keep the display awake while serving, whichever app is in front; the iOS SDK exports IOPMLib but omits its header.
-  extern IOReturn IOPMAssertionCreateWithName(CFStringRef, uint32_t, CFStringRef, uint32_t *);
-  extern IOReturn IOPMAssertionRelease(uint32_t);
-  uint32_t awake;
-  IOReturn r = IOPMAssertionCreateWithName(CFSTR("PreventUserIdleDisplaySleep"), 255, CFSTR("WDALite serving"), &awake);
-  NSAssert(r == kIOReturnSuccess, @"Cannot keep the display awake: 0x%x", r);
 
   while (!gQuit) [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:1]];
-  IOPMAssertionRelease(awake);
-  stopWindow.hidden = YES;
   close(s);
 }
 
@@ -489,31 +387,33 @@ OBJC
 
 # The routes, never run by bash: the watcher below reads this block from the file itself, so saving it live-reloads them.
 : <<'ROUTES'
-// Each "METHOD /path" maps a JSON body to the response's value; the native globals send, jpeg, crop and log are
-// documented at the top of the server code above. All geometry is in points.
+// Each "METHOD /path" maps a JSON body to the response's value; the native globals send, jpeg, crop, tapAsync and log
+// are documented at the top of the server code above. All geometry is in points.
 //
-// An element is located by exactly one of {id} (accessibility identifier), {label} or {predicate} (NSPredicate format),
-// and described everywhere as {type, label?, id?, value?, placeholder?, selected?, disabled?, rect:[x,y,w,h]}.
+// An element is located by one of {id} (accessibility identifier), {label}, {contains} (case-insensitive substring of
+// label or value) or {predicate} (NSPredicate format), with optional {index} (0-based, default firstMatch).
+// Elements are described everywhere as {type, label?, id?, value?, placeholder?, selected?, disabled?, rect:[x,y,w,h]}.
 // A target is a located element or a point {x, y}. Locating waits up to `timeout` seconds (default 5).
 //
-//   GET  /ui                                    -> {app, screen:[w,h], elements:[element]}  on-screen elements
-//   GET  /screenshot                            -> {jpeg}  base64
-//   POST /screenshot {element | rect, quality?} -> {jpeg}  one element, or rect:[x,y,w,h] of the screen; quality 0–1
-//   POST /app        {bundleId}                 -> {app}   attach to and activate an app; it stays attached across reloads
-//   POST /launch     {bundleId, args?, env?}    -> {app}   launch fresh and attach
+//   GET  /ui                                          -> {app, screen:[w,h], elements:[element], alert?:[element]}
+//   GET  /screenshot                                  -> {jpeg}  base64, 1x points (matches /ui coordinates)
+//   POST /screenshot {element | rect?, quality?, scale?}
+//                                                     -> {jpeg}  element, rect:[x,y,w,h], or full screen;
+//                                                        quality 0–1 (default 0.8), scale in px/pt (default 1; 0 = native)
+//   POST /app        {bundleId}                       -> {app}   attach to and activate an app; stays attached across reloads
+//   POST /launch     {bundleId, args?, env?}          -> {app}   launch fresh and attach
 //   POST /terminate  {bundleId}
-//   POST /wait       {element, gone?}           -> element & {hittable} once it exists, or null once it is gone;
-//                                                  408 at the timeout
-//   POST /tap        {target, double?, duration?}  a duration in seconds holds the press (long press)
-//   POST /swipe      {from, to, velocity?}      from/to are targets; a flick at velocity points/s, default 1500
-//   POST /scroll     {direction, in?, until?, max?}
-//                                               -> element & {hittable} | null   direction "up" | "down" | "left" |
-//                                                  "right" moves the view toward that edge of the content, swiping
-//                                                  inside the element `in` (default the app); with the element `until`,
-//                                                  swipes up to max times (default 10) until it is hittable
-//   POST /type       {text, element?}           types into the focused element, or into element after tapping it
+//   POST /open       {url}                            open a URL or deep link
+//   POST /wait       {element, gone?}                 -> element & {hittable} once it exists, or null once gone; 408 on timeout
+//   POST /tap        {target, double?, duration?}     a duration in seconds holds the press (long press)
+//   POST /swipe      {from, to, velocity?}            from/to are targets; a flick at velocity points/s, default 1500
+//   POST /scroll     {direction, in?, until?, max?}   -> element & {hittable} | null   direction "up"|"down"|"left"|"right"
+//   POST /type       {text?, element?, clear?}        taps element (if given), optionally clears it, then types text
+//   POST /alert      {label? | index?, timeout?}      tap a button on an active system alert (default index 0)
+//   GET  /clipboard                                   -> {text}
+//   POST /clipboard  {text}                           set the simulator pasteboard
+//   POST /orientation {value}                         "portrait" | "portraitUpsideDown" | "landscapeLeft" | "landscapeRight"
 //   POST /home
-//   POST /lock                                  press the side button (sleep/wake)
 
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 const App = id => send(send('XCUIApplication', 'alloc'), 'initWithBundleIdentifier:', id);
@@ -530,16 +430,21 @@ function attach(bundleId) {
   return app;
 }
 
-const LOCATORS = ['id', 'label', 'predicate'];
+const LOCATORS = ['id', 'label', 'contains', 'predicate'];
 
 function query(b) {
   const keys = LOCATORS.filter(k => b[k] != null);
   if (keys.length !== 1) fail(400, `Locate an element with one of {${LOCATORS.join(', ')}}`);
-  const predicate = keys[0] === 'predicate'
+  const k = keys[0];
+  const predicate = k === 'predicate'
     ? send('NSPredicate', 'predicateWithFormat:argumentArray:', b.predicate, [])
-    : send('NSPredicate', 'predicateWithFormat:argumentArray:', keys[0] === 'id' ? 'identifier == %@' : 'label == %@',
-           [b[keys[0]]]);
-  return send(send(send(app, 'descendantsMatchingType:', 0), 'matchingPredicate:', predicate), 'firstMatch');
+    : k === 'contains'
+      ? send('NSPredicate', 'predicateWithFormat:argumentArray:', 'label CONTAINS[cd] %@ OR value CONTAINS[cd] %@',
+             [b.contains, b.contains])
+      : send('NSPredicate', 'predicateWithFormat:argumentArray:', k === 'id' ? 'identifier == %@' : 'label == %@',
+             [b[k]]);
+  const matches = send(send(app, 'descendantsMatchingType:', 0), 'matchingPredicate:', predicate);
+  return b.index != null ? send(matches, 'elementBoundByIndex:', b.index) : send(matches, 'firstMatch');
 }
 
 function find(b) {
@@ -594,7 +499,7 @@ function describe(s, [X, Y, W, H]) {
 
 // A live element's description with whether a tap would reach it; off-screen elements keep their unclipped rect.
 function located(e) {
-  return { ...(describe(e, send(app, 'frame')) ??describe(e, [-Infinity, -Infinity, Infinity, Infinity])),
+  return { ...(describe(e, send(app, 'frame')) ?? describe(e, [-Infinity, -Infinity, Infinity, Infinity])),
            hittable: !!send(e, 'isHittable') };
 }
 
@@ -609,9 +514,6 @@ function collect(s, screen, out) {
   for (const child of children) collect(child, screen, out);
 }
 
-// XCUIElement swipes, by the direction the view moves through its content.
-const SWIPES = { down: 'swipeUp', up: 'swipeDown', right: 'swipeLeft', left: 'swipeRight' };
-
 var routes = {
   'GET /ui'() {
     // An app sent to the background stays attached; meanwhile the screen is read from the home screen.
@@ -619,21 +521,36 @@ var routes = {
     const root = send(shown, 'snapshotWithError:', null) ?? fail(500, 'Cannot snapshot ' + send(shown, 'bundleID'));
     const frame = send(root, 'frame'), elements = [], seen = new Set();
     collect(root, frame, elements);
-    return {
+    const out = {
       app: send(shown, 'bundleID'),
       screen: [Math.round(frame[2]), Math.round(frame[3])],
       elements: elements.filter(e => !seen.has(JSON.stringify(e)) && seen.add(JSON.stringify(e))),
     };
+    // Surface system alerts (permission prompts, etc.) hosted by SpringBoard so agents don't get stuck blind.
+    if (send(shown, 'bundleID') !== HOME) {
+      const sbAlert = send(send(App(HOME), 'alerts'), 'firstMatch');
+      if (send(sbAlert, 'exists')) {
+        const snap = send(sbAlert, 'snapshotWithError:', null);
+        if (snap) {
+          const alertEls = [];
+          collect(snap, frame, alertEls);
+          if (alertEls.length) out.alert = alertEls;
+        }
+      }
+    }
+    return out;
   },
   'GET /screenshot'() {
-    return { jpeg: jpeg(screen(), 0.8) };
+    return { jpeg: jpeg(screen(), 0.8, 1) };
   },
   'POST /screenshot'(b) {
+    const q = b.quality ?? 0.8, s = b.scale ?? 1;
     if (b.rect) {
       if (b.rect.length !== 4) fail(400, 'rect is [x, y, w, h]');
-      return { jpeg: jpeg(crop(screen(), b.rect), b.quality ?? 0.8) };
+      return { jpeg: jpeg(crop(screen(), b.rect), q, s) };
     }
-    return { jpeg: jpeg(send(send(find(b), 'screenshot'), 'image'), b.quality ?? 0.8) };
+    const img = LOCATORS.some(k => b[k] != null) ? send(send(find(b), 'screenshot'), 'image') : screen();
+    return { jpeg: jpeg(img, q, s) };
   },
   'POST /app'(b) {
     send(attach(b.bundleId), 'activate');
@@ -648,6 +565,11 @@ var routes = {
   },
   'POST /terminate'(b) {
     send(App(b.bundleId), 'terminate');
+  },
+  'POST /open'(b) {
+    const url = b.url ? send('NSURL', 'URLWithString:', b.url) : null;
+    if (!url) fail(400, 'Provide a valid {url}');
+    send(app, 'openURL:', url);
   },
   'POST /wait'(b) {
     const e = query(b);
@@ -668,7 +590,8 @@ var routes = {
          b.velocity ?? 1500, 0);
   },
   'POST /scroll'(b) {
-    const swipe = SWIPES[b.direction] ?? fail(400, `direction is one of ${Object.keys(SWIPES).join(', ')}`);
+    const swipe = { down: 'swipeUp', up: 'swipeDown', right: 'swipeLeft', left: 'swipeRight' }[b.direction]
+      ?? fail(400, 'direction is one of up, down, left, right');
     const view = b.in ? find(b.in) : app;
     if (!b.until) return send(view, swipe), null;
     const goal = query(b.until);
@@ -680,14 +603,39 @@ var routes = {
     fail(404, `Not reached by scrolling ${b.direction}: ${JSON.stringify(b.until)}`);
   },
   'POST /type'(b) {
-    send(LOCATORS.some(k => b[k] != null) ? find(b) : app, 'typeText:', b.text);
+    const target = LOCATORS.some(k => b[k] != null) ? find(b) : app;
+    if (target !== app) send(target, 'tap');
+    if (b.clear) {
+      const val = send(target, 'value');
+      const ph = send(target, 'placeholderValue');
+      if (typeof val === 'string' && val.length && val !== ph) send(target, 'typeText:', '\u0008'.repeat(val.length));
+    }
+    if (b.text) send(target, 'typeText:', b.text);
+  },
+  'POST /alert'(b) {
+    const alert = send(send(App(HOME), 'alerts'), 'firstMatch');
+    if (!send(alert, 'waitForExistenceWithTimeout:', b.timeout ?? 5)) fail(404, 'No system alert');
+    const btns = send(alert, 'buttons');
+    const btn = b.label != null
+      ? send(btns, 'objectForKeyedSubscript:', b.label)
+      : send(btns, 'elementBoundByIndex:', b.index ?? 0);
+    if (!send(btn, 'exists')) fail(404, `No alert button ${JSON.stringify(b)}`);
+    send(btn, 'tap');
+  },
+  'GET /clipboard'() {
+    return { text: send(send('UIPasteboard', 'generalPasteboard'), 'string') ?? '' };
+  },
+  'POST /clipboard'(b) {
+    send(send('UIPasteboard', 'generalPasteboard'), 'setString:', b.text ?? '');
+  },
+  'POST /orientation'(b) {
+    const map = { portrait: 1, portraitUpsideDown: 2, landscapeLeft: 3, landscapeRight: 4 };
+    const value = typeof b.value === 'string' ? map[b.value] : b.value;
+    if (!value) fail(400, `value is one of ${Object.keys(map).join(', ')}`);
+    send(device(), 'setOrientation:', value);
   },
   'POST /home'() {
     send(device(), 'pressButton:', 1);  // 1: XCUIDeviceButtonHome
-    attach(HOME);
-  },
-  'POST /lock'() {
-    send(device(), 'pressLockButton');
     attach(HOME);
   },
 };
@@ -702,7 +650,7 @@ lipo "$APP/XCTRunner" -thin "${TARGET%%-*}" -output "$APP/XCTRunner"
 
 xcrun --sdk $SDK clang -fobjc-arc -fmodules -bundle -target "$TARGET" \
   -F"$PLAT/Library/Frameworks" -F"$PLAT/Library/PrivateFrameworks" -framework XCTest -framework XCUIAutomation \
-  -framework JavaScriptCore -framework IOKit \
+  -framework JavaScriptCore \
   -Xlinker -rpath -Xlinker @executable_path/Frameworks -Xlinker -rpath -Xlinker @loader_path/../../Frameworks \
   -o "$XCT/WDALite" "$OUT/WDALite.m"
 cat > "$XCT/Info.plist" <<EOF
@@ -716,37 +664,19 @@ cat > "$XCT/Info.plist" <<EOF
   <key>CFBundleVersion</key><string>1</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleSupportedPlatforms</key><array><string>$([[ $SDK == iphoneos ]] && echo iPhoneOS || echo iPhoneSimulator)</string></array>
+  <key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>
   <key>DTPlatformName</key><string>$SDK</string>
   <key>MinimumOSVersion</key><string>17.0</string>
   <key>XCTContainsUITests</key><true/>
 </dict></plist>
 EOF
 
-if [[ $SDK == iphoneos ]]; then
-  cp "$WDA_PROFILE" "$APP/embedded.mobileprovision"
-  security cms -D -i "$WDA_PROFILE" > "$OUT/profile.plist"
-  /usr/libexec/PlistBuddy -x -c 'Print :Entitlements' "$OUT/profile.plist" > "$OUT/ent.plist"
-  TEAM=$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.team-identifier' "$OUT/ent.plist")
-  /usr/libexec/PlistBuddy -c "Set :application-identifier $TEAM.$BUNDLE_ID" -c 'Delete :keychain-access-groups' \
-    -c 'Add :keychain-access-groups array' -c "Add :keychain-access-groups:0 string $TEAM.$BUNDLE_ID" "$OUT/ent.plist"
-  SIGN=(codesign -f -s "$WDA_SIGN_IDENTITY")
-else
-  SIGN=(codesign -f -s -)
-fi
 chmod -R u+rwX,go+rX "$APP"
-"${SIGN[@]}" "$XCT"
-[[ $SDK == iphoneos ]] && SIGN+=(--entitlements "$OUT/ent.plist")
-"${SIGN[@]}" "$APP"
+codesign -f -s - "$XCT"
+codesign -f -s - "$APP"
 
 # xcodebuild cannot parse 5-digit runtime builds such as 24A94232 (invalidDigitCount) and then never injects the test
 # frameworks, so the runner dies in dyld. Point dyld at the platform's test runtime, as xcodebuild would.
-SIMENV=
-[[ $SDK == iphonesimulator ]] && SIMENV="
-    <key>EnvironmentVariables</key><dict>
-      <key>DYLD_FRAMEWORK_PATH</key><string>$PLAT/Library/Frameworks:$PLAT/Library/PrivateFrameworks</string>
-      <key>DYLD_LIBRARY_PATH</key><string>$PLAT/usr/lib</string>
-    </dict>"
 cat > "$OUT/WDALite.xctestrun" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -760,16 +690,17 @@ cat > "$OUT/WDALite.xctestrun" <<EOF
     <key>UseUITargetAppProvidedByTests</key><true/>
     <key>TestingEnvironmentVariables</key><dict>
       <key>WDA_PORT</key><string>$PORT</string>
-    </dict>$SIMENV
+    </dict>
+    <key>EnvironmentVariables</key><dict>
+      <key>DYLD_FRAMEWORK_PATH</key><string>$PLAT/Library/Frameworks:$PLAT/Library/PrivateFrameworks</string>
+      <key>DYLD_LIBRARY_PATH</key><string>$PLAT/usr/lib</string>
+    </dict>
   </dict>
 </dict></plist>
 EOF
 
 # Braced so bash parses the rest before running it: bash reads a script as it goes, and this file is edited live.
 {
-  # Background python itself, not a `[[ ]] && python` list: that runs in a subshell, `jobs -p` then holds the subshell,
-  # and the EXIT trap would leave the forwarder orphaned on the port after a failed run.
-  if [[ $SDK == iphoneos ]]; then python3 -I -c "$PY" forward "$UDID" "$PORT" & fi
   # Push the routes once the server answers, then again whenever a save changes them (a push resets their state).
   (
     until curl -s -m 1 "localhost:$PORT/status" >/dev/null; do sleep 1; done
