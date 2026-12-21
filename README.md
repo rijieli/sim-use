@@ -57,26 +57,6 @@ Elements are located by one of `{id}`, `{label}`, `{contains}` (case-insensitive
 - **System alerts:** `GET /ui` automatically surfaces active SpringBoard alerts (permission prompts, etc.) under `alert`, and `POST /alert` taps a button by `{label}` or `{index}`.
 - **iPhone Duo:** `GET /status` includes `device.hinge`, `GET /hinge` reads `{angle, degrees, state}`, and `POST /hinge` accepts `{state: "fold"|"unfold"}`, `{degrees}`, or `{angle}`.
 
-## Development
-
-```text
-Package.swift
-Plugins/EmbedRunner/plugin.swift   # embeds WDALite.m and routes.js into the binary
-Sources/
-├── CLI/
-│   ├── main.swift                 # CLI parsing and lifecycle
-│   ├── Simulator.swift            # simctl JSON listing, resolution, port detection
-│   ├── Builder.swift              # compiles WDALite.m into WDALite-Runner.app + xctestrun
-│   └── Runner.swift               # runs xcodebuild, pushes routes, watches --routes
-└── Runner/
-    ├── WDALite.m                  # embedded XCUITest HTTP server + JSC/NSInvocation bridge
-    └── routes.js                  # JavaScript route handlers
-```
-
-While developing new endpoints, pass `--routes Sources/Runner/routes.js` to live-reload route changes on save without rebuilding.
-
-**Several agents** can share a simulator: if it already has a server, `sim-use` prints that server's port and exits instead of reinstalling.
-
 ## License
 
 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)
