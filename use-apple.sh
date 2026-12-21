@@ -83,7 +83,7 @@ cat > "$OUT/WDALite.m" <<'OBJC'
 // HTTP/JSON directly on port $WDA_PORT (default 8100, bound to 0.0.0.0).
 //
 // Native routes:
-//   GET  /status                 -> {ready, routes}
+//   GET  /status                 -> {ready, device:{udid, name, model, os, build, screen, scale}, routes}
 //   POST /routes  <js source>    -> replace all routes: runs the source in a fresh context and serves its global `routes`,
 //                                   {"METHOD /path": function(body) -> value}; a source that throws leaves the old ones
 //   POST /eval    <js source>    -> the value of the source, evaluated in the routes' context
@@ -317,7 +317,23 @@ static void Serve(int fd)
   __block id result;
   dispatch_sync(dispatch_get_main_queue(), ^{
     if ([route isEqual:@"GET /status"]) {
-      result = @{@"value": @{@"ready": @YES, @"routes": [gJS evaluateScript:@"Object.keys(globalThis.routes ?? {})"].toArray}};
+      NSDictionary<NSString *, NSString *> *env = NSProcessInfo.processInfo.environment;
+      NSCAssert(env[@"SIMULATOR_UDID"] && env[@"SIMULATOR_DEVICE_NAME"] && env[@"SIMULATOR_MODEL_IDENTIFIER"]
+        && env[@"SIMULATOR_RUNTIME_VERSION"] && env[@"SIMULATOR_RUNTIME_BUILD_VERSION"], @"Missing SIMULATOR_* environment");
+      CGRect bounds = UIScreen.mainScreen.bounds;
+      result = @{@"value": @{
+        @"ready": @YES,
+        @"device": @{
+          @"udid": env[@"SIMULATOR_UDID"],
+          @"name": env[@"SIMULATOR_DEVICE_NAME"],
+          @"model": env[@"SIMULATOR_MODEL_IDENTIFIER"],
+          @"os": env[@"SIMULATOR_RUNTIME_VERSION"],
+          @"build": env[@"SIMULATOR_RUNTIME_BUILD_VERSION"],
+          @"screen": @[@((NSInteger)bounds.size.width), @((NSInteger)bounds.size.height)],
+          @"scale": @(UIScreen.mainScreen.scale),
+        },
+        @"routes": [gJS evaluateScript:@"Object.keys(globalThis.routes ?? {})"].toArray,
+      }};
       return;
     }
     if ([route isEqual:@"POST /quit"]) {

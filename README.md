@@ -42,6 +42,6 @@ These routes live in the `ROUTES` block of `use-apple.sh`, documented at its top
 'POST /siri'(b) { send(send(send('XCUIDevice', 'sharedDevice'), 'siriService'), 'activateWithVoiceRecognitionText:', b.text); },
 ```
 
-The runner itself keeps only `GET /status`, `POST /routes` (replace all routes with a JS source), `POST /eval` (run JS in the routes' context, for one-offs) and `POST /quit`, documented at the top of the embedded server code.
+The runner itself keeps only `GET /status` (returns `ready`, simulator `device` metadata including `udid`/`name`/`model`/`os`/`build`/`screen`/`scale`, and `routes`), `POST /routes` (replace all routes with a JS source), `POST /eval` (run JS in the routes' context, for one-offs) and `POST /quit`, documented at the top of the embedded server code.
 
 **Several agents** can share a simulator: if it already has a server, the script prints that server's port and exits instead of installing again.
