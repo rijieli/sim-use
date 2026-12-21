@@ -4,6 +4,15 @@ A standalone macOS binary that gives agents an HTTP API for operating iOS Simula
 
 > **Simulator only:** Real iOS/iPadOS devices are no longer supported.
 
+## Agent quick start
+
+Replace `<task>` and paste this into your agent:
+
+```text
+Follow https://github.com/rijieli/sim-use to install sim-use if needed,
+start or reuse a simulator server, then complete and verify <task> via its API.
+```
+
 ## Install
 
 ```sh
