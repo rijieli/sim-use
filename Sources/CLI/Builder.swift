@@ -14,8 +14,8 @@ enum Builder {
         }
         try fm.createDirectory(at: outDir, withIntermediateDirectories: true)
 
-        assert(!EmbeddedRunner.objcSource.isEmpty, "Embedded WDALite.m is empty")
-        assert(!EmbeddedRunner.routesSource.isEmpty, "Embedded routes.js is empty")
+        precondition(!EmbeddedRunner.objcSource.isEmpty, "Embedded WDALite.m is empty")
+        precondition(!EmbeddedRunner.routesSource.isEmpty, "Embedded routes.js is empty")
         let objcURL = outDir.appendingPathComponent("WDALite.m")
         try EmbeddedRunner.objcSource.write(to: objcURL, atomically: true, encoding: .utf8)
 

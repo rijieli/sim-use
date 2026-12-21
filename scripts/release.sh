@@ -32,6 +32,7 @@ if [ "$STORED_IN" != keychain ]; then export ASC_BYPASS_KEYCHAIN=1; fi
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/dist" "$WORK/notary/arm64" "$WORK/notary/x86_64"
+swift package clean
 
 for arch in arm64 x86_64; do
   swift build -c release --arch "$arch"
