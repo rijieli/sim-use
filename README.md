@@ -67,3 +67,7 @@ Sources/
 While developing new endpoints, pass `--routes Sources/Runner/routes.js` to live-reload route changes on save without rebuilding.
 
 **Several agents** can share a simulator: if it already has a server, `sim-use` prints that server's port and exits instead of reinstalling.
+
+## License
+
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)
