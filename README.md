@@ -2,8 +2,6 @@
 
 A standalone macOS binary that gives agents an HTTP API for operating iOS Simulators, needing nothing but Xcode — no signing, no provisioning profiles, no extra dependencies.
 
-> **Simulator only:** Real iOS/iPadOS devices are no longer supported.
-
 ## Agent quick start
 
 ```text
