@@ -4,7 +4,13 @@ A standalone macOS binary that gives agents an HTTP API for operating iOS Simula
 
 > **Simulator only:** Real iOS/iPadOS devices are no longer supported.
 
-## Build
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rijieli/sim-use/main/install.sh | bash
+```
+
+Or build from source:
 
 ```sh
 swift build -c release
