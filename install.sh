@@ -11,7 +11,7 @@ case "$ARCH" in
   *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
 esac
 
-TAG=${VERSION:-$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)}
+TAG=${VERSION:-$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" | sed -n 's|.*/tag/\([^/?#]*\).*|\1|p')}
 [ -n "$TAG" ] || { echo "Failed to resolve latest release tag." >&2; exit 1; }
 
 NAME="sim-use_${TAG}_darwin_${ARCH}"
