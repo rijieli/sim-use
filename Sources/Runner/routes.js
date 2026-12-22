@@ -33,8 +33,11 @@
 //   GET  /hinge                                       -> {angle, degrees, state}  iPhone Duo hinge state
 //   POST /hinge       {state | degrees | angle}       state "fold"|"unfold", degrees 0–180, or angle in radians
 //   POST /home
+//   POST /run         {steps: [[action, body?], ...], ui?}
+//                                                     run routes sequentially, stop on first error with {completed, failed, ui}
 
-const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
+const fail = (status, message, extra) => { throw Object.assign(new Error(message), { status, ...extra }); };
+const snapshotUI = () => { try { return routes['GET /ui'](); } catch { return undefined; } };
 const App = id => send(send('XCUIApplication', 'alloc'), 'initWithBundleIdentifier:', id);
 const device = () => send('XCUIDevice', 'sharedDevice');
 const screen = () => send(send(send('XCUIScreen', 'mainScreen'), 'screenshot'), 'image');
@@ -69,16 +72,20 @@ function query(b) {
   return b.index != null ? send(matches, 'elementBoundByIndex:', b.index) : send(matches, 'firstMatch');
 }
 
-function find(b) {
+function find(b, settle = false) {
   const e = query(b);
-  if (!send(e, 'waitForExistenceWithTimeout:', b.timeout ?? 5)) fail(404, `No element ${JSON.stringify(b)}`);
+  if (!send(e, 'waitForExistenceWithTimeout:', b.timeout ?? 5)) fail(404, `No element ${JSON.stringify(b)}`, { ui: snapshotUI() });
+  if (settle) {
+    const deadline = Date.now() + 500;
+    while (!send(e, 'isHittable') && Date.now() < deadline) send('NSThread', 'sleepForTimeInterval:', 0.05);
+  }
   return e;
 }
 
 // A point or an element's center, as an XCUICoordinate.
 function at(t) {
   if (t?.x != null) return send(send(app, 'coordinateWithNormalizedOffset:', [0, 0]), 'coordinateWithOffset:', [t.x, t.y]);
-  return send(find(t ?? {}), 'coordinateWithNormalizedOffset:', [0.5, 0.5]);
+  return send(find(t ?? {}, true), 'coordinateWithNormalizedOffset:', [0.5, 0.5]);
 }
 
 // XCUIElementType, in enum order.
@@ -201,10 +208,10 @@ var routes = {
     const loc = b.element ?? b, timeout = loc.timeout ?? b.timeout ?? 5;
     const e = query(loc);
     if (b.gone) {
-      if (!send(e, 'waitForNonExistenceWithTimeout:', timeout)) fail(408, `Still there: ${JSON.stringify(loc)}`);
+      if (!send(e, 'waitForNonExistenceWithTimeout:', timeout)) fail(408, `Still there: ${JSON.stringify(loc)}`, { ui: snapshotUI() });
       return null;
     }
-    if (!send(e, 'waitForExistenceWithTimeout:', timeout)) fail(408, `Never appeared: ${JSON.stringify(loc)}`);
+    if (!send(e, 'waitForExistenceWithTimeout:', timeout)) fail(408, `Never appeared: ${JSON.stringify(loc)}`, { ui: snapshotUI() });
     return located(e);
   },
   'POST /tap'(b) {
@@ -227,11 +234,11 @@ var routes = {
       send(view, swipe);
     }
     if (send(goal, 'exists') && send(goal, 'isHittable')) return located(goal);
-    fail(404, `Not reached by scrolling ${b.direction}: ${JSON.stringify(b.until)}`);
+    fail(404, `Not reached by scrolling ${b.direction}: ${JSON.stringify(b.until)}`, { ui: snapshotUI() });
   },
   'POST /type'(b) {
     const loc = b.element ?? b;
-    const target = LOCATORS.some(k => loc[k] != null) ? find(loc) : app;
+    const target = LOCATORS.some(k => loc[k] != null) ? find(loc, true) : app;
     if (target !== app) send(target, 'tap');
     if (b.clear) {
       const focused = target === app
@@ -247,12 +254,12 @@ var routes = {
   },
   'POST /alert'(b) {
     const alert = send(send(App(HOME), 'alerts'), 'firstMatch');
-    if (!send(alert, 'waitForExistenceWithTimeout:', b.timeout ?? 5)) fail(404, 'No system alert');
+    if (!send(alert, 'waitForExistenceWithTimeout:', b.timeout ?? 5)) fail(404, 'No system alert', { ui: snapshotUI() });
     const btns = send(alert, 'buttons');
     const btn = b.label != null
       ? send(btns, 'objectForKeyedSubscript:', b.label)
       : send(btns, 'elementBoundByIndex:', b.index ?? 0);
-    if (!send(btn, 'exists')) fail(404, `No alert button ${JSON.stringify(b)}`);
+    if (!send(btn, 'exists')) fail(404, `No alert button ${JSON.stringify(b)}`, { ui: snapshotUI() });
     send(btn, 'tap');
   },
   'GET /clipboard'() {
@@ -301,5 +308,34 @@ var routes = {
   'POST /home'() {
     send(device(), 'pressButton:', 1);  // 1: XCUIDeviceButtonHome
     attach(HOME);
+  },
+  'POST /run'(b) {
+    if (!Array.isArray(b.steps)) fail(400, 'Provide {steps: [[action, body?], ...]}');
+    const resolved = b.steps.map((step, i) => {
+      if (!Array.isArray(step) || typeof step[0] !== 'string') fail(400, `Step ${i} must be [action, body?]`);
+      const [action, body = {}] = step;
+      if (action === 'run' || action === 'POST /run') fail(400, `Step ${i}: nested run is not allowed`);
+      const key = action.includes(' ') ? action : (routes[`POST /${action}`] ? `POST /${action}` : `GET /${action}`);
+      const fn = routes[key];
+      if (!fn) fail(400, `Step ${i}: unknown action ${action}`);
+      if (body == null || typeof body !== 'object' || Array.isArray(body)) fail(400, `Step ${i}: body must be an object`);
+      return { action, fn, body };
+    });
+    const results = [];
+    for (let i = 0; i < resolved.length; i++) {
+      const { action, fn, body } = resolved[i];
+      try {
+        results.push(fn(body) ?? null);
+      } catch (e) {
+        fail(e.status ?? 500, e.message ?? String(e), {
+          completed: i,
+          failed: { index: i, action, body },
+          ui: e.ui ?? snapshotUI(),
+        });
+      }
+    }
+    const out = { completed: results.length, results };
+    if (b.ui) out.ui = snapshotUI();
+    return out;
   },
 };

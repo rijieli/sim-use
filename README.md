@@ -47,12 +47,13 @@ curl -d '{"direction":"down","until":{"label":"Fonts"}}' localhost:8100/scroll
 
 ## API
 
-- `GET /status`, `/ui`, `/screenshot`, `/clipboard`, `/orientation`, `/appearance`, `/hinge`
-- `POST /launch`, `/app`, `/terminate`, `/open`, `/wait`, `/tap`, `/swipe`, `/scroll`, `/type`, `/alert`, `/screenshot`, `/clipboard`, `/orientation`, `/appearance`, `/hinge`, `/home`, `/routes`, `/eval`, `/quit`
+- `GET /status`, `/ui`, `/screenshot`, `/screenshot.jpg`, `/clipboard`, `/orientation`, `/appearance`, `/hinge`
+- `POST /launch`, `/app`, `/terminate`, `/open`, `/wait`, `/tap`, `/swipe`, `/scroll`, `/type`, `/alert`, `/screenshot`, `/clipboard`, `/orientation`, `/appearance`, `/hinge`, `/home`, `/run`, `/routes`, `/eval`, `/quit`
 
-Elements are located by one of `{id}`, `{label}`, `{contains}` (case-insensitive substring of label or value) or `{predicate}`, with optional `{index}` (0-based), and every route describes them in the same shape as `/ui`. Gestures take an element or a point `{x, y}`.
+Elements are located by one of `{id}`, `{label}`, `{contains}` (case-insensitive substring of label or value) or `{predicate}`, with optional `{index}` (0-based), and every route describes them in the same shape as `/ui`. Gestures take an element or a point `{x, y}`. Lookup and wait failures include the current `ui` snapshot in the error response.
 
-- **1x point-aligned screenshots:** `GET /screenshot` and `POST /screenshot` default to `scale: 1` (1x points), keeping payloads small and matching `/ui` and `/tap` coordinates 1:1 (pass `scale: 0` for native Retina).
+- **Batching:** `POST /run` accepts `{steps: [[action, body?], ...], ui?}` to run actions sequentially, stopping on first error with `{error, completed, failed, ui}`.
+- **1x point-aligned screenshots:** `GET /screenshot` and `POST /screenshot` default to `scale: 1` (1x points), keeping payloads small and matching `/ui` and `/tap` coordinates 1:1 (pass `scale: 0` for native Retina). `GET /screenshot.jpg` returns raw `image/jpeg` bytes directly.
 - **System alerts:** `GET /ui` automatically surfaces active SpringBoard alerts (permission prompts, etc.) under `alert`, and `POST /alert` taps a button by `{label}` or `{index}`.
 - **iPhone Duo:** `GET /status` includes `device.hinge`, `GET /hinge` reads `{angle, degrees, state}`, and `POST /hinge` accepts `{state: "fold"|"unfold"}`, `{degrees}`, or `{angle}`.
 

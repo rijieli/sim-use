@@ -20,15 +20,15 @@ do {
           --routes <path>                Override embedded routes.js and live-reload on save
 
         API (once running on http://localhost:<port>):
-          GET  /status, /ui, /screenshot, /clipboard, /orientation, /appearance, /hinge
+          GET  /status, /ui, /screenshot, /screenshot.jpg, /clipboard, /orientation, /appearance, /hinge
           POST /launch, /app, /terminate, /open, /wait, /tap, /swipe, /scroll, /type,
-               /alert, /screenshot, /clipboard, /orientation, /appearance, /hinge, /home, /quit
+               /alert, /screenshot, /clipboard, /orientation, /appearance, /hinge, /home, /run, /quit
         """)
         exit(0)
     }
 
     if args.contains("-V") || args.contains("--version") {
-        print("sim-use 0.1.0")
+        print("sim-use 0.2.0")
         exit(0)
     }
 

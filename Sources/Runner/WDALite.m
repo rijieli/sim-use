@@ -3,6 +3,7 @@
 //
 // Native routes:
 //   GET  /status                 -> {ready, device:{udid, name, model, os, build, screen, scale, hinge?}, routes}
+//   GET  /screenshot.jpg         -> raw image/jpeg, 1x points (matches /ui coordinates)
 //   POST /routes  <js source>    -> replace all routes: runs the source in a fresh context and serves its global `routes`,
 //                                   {"METHOD /path": function(body) -> value}; a source that throws leaves the old ones
 //   POST /eval    <js source>    -> the value of the source, evaluated in the routes' context
@@ -136,6 +137,19 @@ static void Raise(NSInteger status, NSString *message)
   ctx.exception = error;
 }
 
+static NSData *RenderJPEG(UIImage *image, double quality, double scale)
+{
+  if (scale > 0) {
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.scale = scale;
+    fmt.opaque = YES;
+    image = [[[UIGraphicsImageRenderer alloc] initWithSize:image.size format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *c) {
+      [image drawInRect:(CGRect){CGPointZero, image.size}];
+    }];
+  }
+  return UIImageJPEGRepresentation(image, quality);
+}
+
 static JSContext *NewContext(void)
 {
   JSContext *ctx = [JSContext new];
@@ -155,15 +169,7 @@ static JSContext *NewContext(void)
     }
   };
   ctx[@"jpeg"] = ^NSString *(UIImage *image, double quality, JSValue *scaleVal) {
-    if (scaleVal.isNumber && scaleVal.toDouble > 0) {
-      UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
-      fmt.scale = scaleVal.toDouble;
-      fmt.opaque = YES;
-      image = [[[UIGraphicsImageRenderer alloc] initWithSize:image.size format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *c) {
-        [image drawInRect:(CGRect){CGPointZero, image.size}];
-      }];
-    }
-    return [UIImageJPEGRepresentation(image, quality) base64EncodedStringWithOptions:0];
+    return [RenderJPEG(image, quality, scaleVal.isNumber ? scaleVal.toDouble : 0) base64EncodedStringWithOptions:0];
   };
   ctx[@"crop"] = ^UIImage *(UIImage *image, NSArray<NSNumber *> *r) {
     CGFloat s = image.scale;
@@ -193,18 +199,22 @@ static JSContext *NewContext(void)
   return ctx;
 }
 
-static void Respond(int fd, NSInteger status, id obj)
+static void RespondData(int fd, NSInteger status, NSString *contentType, NSData *body)
 {
-  NSData *body = [NSJSONSerialization dataWithJSONObject:obj options:0 error:nil];
   NSMutableData *out = [[NSString stringWithFormat:
-    @"HTTP/1.1 %ld X\r\nContent-Type: application/json\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n",
-    (long)status, (unsigned long)body.length] dataUsingEncoding:NSUTF8StringEncoding].mutableCopy;
+    @"HTTP/1.1 %ld X\r\nContent-Type: %@\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n",
+    (long)status, contentType, (unsigned long)body.length] dataUsingEncoding:NSUTF8StringEncoding].mutableCopy;
   [out appendData:body];
   for (size_t sent = 0; sent < out.length;) {
     ssize_t n = send(fd, (const char *)out.bytes + sent, out.length - sent, 0);
     if (n <= 0) break;
     sent += (size_t)n;
   }
+}
+
+static void Respond(int fd, NSInteger status, id obj)
+{
+  RespondData(fd, status, @"application/json", [NSJSONSerialization dataWithJSONObject:obj options:0 error:nil]);
 }
 
 static void Serve(int fd)
@@ -234,7 +244,12 @@ static void Serve(int fd)
 
   __block NSInteger status = 200;
   __block id result;
+  __block NSData *rawJPEG;
   dispatch_sync(dispatch_get_main_queue(), ^{
+    if ([route isEqual:@"GET /screenshot.jpg"]) {
+      rawJPEG = RenderJPEG(XCUIScreen.mainScreen.screenshot.image, 0.8, 1);
+      return;
+    }
     if ([route isEqual:@"GET /status"]) {
       NSDictionary<NSString *, NSString *> *env = NSProcessInfo.processInfo.environment;
       NSCAssert(env[@"SIMULATOR_UDID"] && env[@"SIMULATOR_DEVICE_NAME"] && env[@"SIMULATOR_MODEL_IDENTIFIER"]
@@ -297,13 +312,22 @@ static void Serve(int fd)
       JSValue *e = ctx.exception;
       ctx.exception = nil;
       status = e[@"status"].isNumber ? e[@"status"].toInt32 : 500;
-      result = @{@"error": (e[@"message"].isString ? e[@"message"] : e).toString};
+      NSMutableDictionary *err = [@{@"error": (e[@"message"].isString ? e[@"message"] : e).toString} mutableCopy];
+      for (NSString *k in @[@"ui", @"completed", @"failed"]) {
+        id v = Unbox(e[k]);
+        if (v && [NSJSONSerialization isValidJSONObject:@[v]]) err[k] = v;
+      }
+      result = err;
       return;
     }
     id v = Unbox(value) ?: @{};
     result = @{@"value": [NSJSONSerialization isValidJSONObject:@[v]] ? v : [v description]};
   });
-  Respond(fd, status, result);
+  if (rawJPEG) {
+    RespondData(fd, 200, @"image/jpeg", rawJPEG);
+  } else {
+    Respond(fd, status, result);
+  }
   if ([route isEqual:@"POST /quit"]) gQuit = YES;
 }
 
